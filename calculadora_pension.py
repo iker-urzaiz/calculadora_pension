@@ -1,272 +1,503 @@
+"""
+Simulador educativo de competencia oligopolística en fast food.
 
+Este script implementa una interfaz gráfica con Tkinter para analizar cómo las
+estrategias de precio y no precio afectan la cuota de mercado y la rentabilidad
+en un oligopolio (McDonald's, Burger King y KFC).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk
+from typing import Dict
+import math
 
 # -----------------------
-# Parámetros / supuestos
+# Parámetros globales del mercado
 # -----------------------
-LEGAL_AGE_DEFAULT = 66 + 8/12.0   # 66 años y 8 meses = 66.666...
-LEGAL_AGE_LONG_CAREER = 65        # si cotizados >= umbral
-LONG_CAREER_THRESHOLD = 38.0      # años para poder jubilarse a 65 (simplificado)
-# Reducciones por mes anticipado (valores didácticos / aproximados)
-REDUCTION_VOLUNTARY_PER_MONTH = 0.0025   # 0.25% por mes (≈3% anual) -> voluntaria (estimación educativa)
-REDUCTION_INVOLUNTARY_PER_MONTH = 0.00125  # 0.125% por mes (≈1.5% anual) -> involuntaria (estimación educativa)
+TOTAL_DEMANDA = 1_000_000
+EMPRESAS = ["McDonald's", "Burger King", "KFC"]
+
+# Costes fijos base y multiplicadores de costes estratégicos (simplificados)
+COSTE_FIJO_BASE = {
+    "McDonald's": 2_000_000,
+    "Burger King": 1_700_000,
+    "KFC": 1_500_000,
+}
+COSTE_PUBLICIDAD_FACTOR = 12_000   # coste aproximado por punto de publicidad
+COSTE_COBERTURA_FACTOR = 210_000   # coste por nivel relativo de cobertura
 
 
-# -----------------------
-# Lógica de cálculo
-# -----------------------
-def calcular_base_reg(sum_bases=None, avg_base=None):
-    """
-    Calcula la base reguladora.
-    - Si se pasa sum_bases: se interpreta como sumatorio de los últimos 300 meses -> divide por 350.
-    - Si se pasa avg_base: se interpreta como media mensual de las bases de cotización de los últimos 25 años
-      (25 años * 12 = 300 meses). En ese caso la base_reg = (avg_base * 300) / 350 = avg_base * (300/350).
-    """
-    if sum_bases is not None:
-        return sum_bases / 350.0
-    if avg_base is not None:
-        return avg_base * (300.0 / 350.0)
-    return 0.0
+@dataclass
+class EstrategiaEmpresa:
+    """Variables estratégicas elegidas por una empresa."""
+
+    precio: float
+    publicidad: float
+    calidad: float
+    cobertura: float
+    rapidez: float
+    coste_variable_unitario: float
 
 
-def porcentaje_por_anos(years_cotizados):
-    """
-    Calcula el porcentaje de la base reguladora según años cotizados (modelo 2025 - simplificado).
-    - 15 años -> 50%
-    - Incremento por mes: primeros 49 meses adicionales: 0.21%/mes; resto 0.19%/mes.
-    - Tope: 100% a 36.5 años (36 años y 6 meses).
-    """
-    if years_cotizados < 15:
-        return 0.0  # no derecho (según supuestos)
-    pct = 0.50  # 50% con 15 años
-    meses_extras = max(0, int(round((years_cotizados - 15.0) * 12)))
-    m1 = min(49, meses_extras)
-    m2 = max(0, meses_extras - 49)
-    pct += m1 * 0.0021  # 0.21% = 0.0021 por mes
-    pct += m2 * 0.0019  # 0.19% = 0.0019 por mes
-    pct = min(pct, 1.0)
-    return pct
+@dataclass
+class ResultadoEmpresa:
+    """Resultados económicos de una empresa tras la simulación."""
+
+    atractivo: float
+    cuota: float
+    demanda: float
+    ingresos: float
+    costes_totales: float
+    beneficio: float
+    margen_unitario: float
 
 
-def edad_legal_aplicable(years_cotizados):
-    """
-    Calcula la edad legal de jubilación aplicable según años cotizados (versión simplificada).
-    Si has cotizado >= LONG_CAREER_THRESHOLD, se permite edad legal más baja (65).
-    """
-    return LEGAL_AGE_LONG_CAREER if years_cotizados >= LONG_CAREER_THRESHOLD else LEGAL_AGE_DEFAULT
+class SimuladorOligopolioApp:
+    """Aplicación principal con lógica de simulación y visualización."""
 
-
-def calcular_pension(sum_bases, avg_base, years_cotizados, edad_al_jubilarse, tipo_anticipada):
-    """
-    Calcula la pensión mensual estimada.
-    - sum_bases: float o None
-    - avg_base: float o None
-    - years_cotizados: float
-    - edad_al_jubilarse: float
-    - tipo_anticipada: "Ninguna", "Voluntaria", "Involuntaria"
-    """
-    # 1) Base reguladora
-    base_reg = calcular_base_reg(sum_bases=sum_bases, avg_base=avg_base)
-
-    # 2) Porcentaje por años cotizados
-    pct = porcentaje_por_anos(years_cotizados)
-    if pct == 0.0:
-        return {"error": "No alcanza los 15 años mínimos de cotización. No hay derecho a pensión contributiva."}
-
-    pension_bruta = base_reg * pct
-
-    # 3) Verificar si existe jubilación anticipada
-    leg_age = edad_legal_aplicable(years_cotizados)
-    months_early = 0
-    reduction = 0.0
-    pension_final = pension_bruta
-
-    if edad_al_jubilarse < leg_age:
-        months_early = int(round((leg_age - edad_al_jubilarse) * 12))
-        if tipo_anticipada == "Voluntaria":
-            reduction = months_early * REDUCTION_VOLUNTARY_PER_MONTH
-        elif tipo_anticipada == "Involuntaria":
-            reduction = months_early * REDUCTION_INVOLUNTARY_PER_MONTH
-        else:
-            reduction = months_early * REDUCTION_VOLUNTARY_PER_MONTH  # si no especificado, tratamos como voluntaria
-
-        # no reducir más del 50% (seguridad)
-        reduction = min(reduction, 0.5)
-        pension_final = pension_bruta * max(0.0, 1.0 - reduction)
-
-    # Resultado con desglose
-    return {
-        "base_reg": base_reg,
-        "pct": pct,
-        "pension_bruta": pension_bruta,
-        "months_early": months_early,
-        "reduction": reduction,
-        "pension_final": pension_final,
-        "leg_age": leg_age
-    }
-
-
-# -----------------------
-# Interfaz gráfica (tkinter)
-# -----------------------
-class PensionApp:
-    def __init__(self, root):
+    def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        root.title("Estimador de Pensión - Versión educativa")
-        root.resizable(False, False)
+        self.root.title("Simulador de oligopolio fast food - Microeconomía")
+        self.root.geometry("1360x860")
 
+        # Tema visual sencillo y profesional
         style = ttk.Style()
-        style.theme_use('clam')
+        style.theme_use("clam")
+        style.configure("TLabel", font=("Segoe UI", 10))
+        style.configure("TButton", font=("Segoe UI", 10, "bold"))
 
-        main = ttk.Frame(root, padding=(12, 12, 12, 12))
-        main.grid(row=0, column=0, sticky="NSEW")
+        # Variables de interfaz para estrategias de cada empresa
+        self.empresa_vars: Dict[str, Dict[str, tk.DoubleVar]] = {}
+        self.pref_vars: Dict[str, tk.DoubleVar] = {}
 
-        # Título
-        title = ttk.Label(main, text="Estimador de Pensión de Jubilación (estimación)", font=("Segoe UI", 14, "bold"))
-        title.grid(row=0, column=0, columnspan=3, pady=(0, 8))
+        self._construir_ui()
+        self._cargar_escenario("base")
+        self.simular_mercado()
 
-        # Explicación corta
-        intro = ttk.Label(main, text="Introduce tus datos. Resultado: estimación mensual (no oficial).", wraplength=520)
-        intro.grid(row=1, column=0, columnspan=3, pady=(0, 10))
+    # -----------------------
+    # Construcción de interfaz
+    # -----------------------
+    def _construir_ui(self) -> None:
+        """Crea la interfaz completa en pestañas."""
+        notebook = ttk.Notebook(self.root)
+        notebook.pack(fill="both", expand=True)
 
-        # --- Inputs ---
-        # Método para introducir bases: suma últimos 300 meses o base media
-        method_frame = ttk.LabelFrame(main, text="Datos de bases de cotización", padding=8)
-        method_frame.grid(row=2, column=0, columnspan=3, sticky="ew", pady=6)
+        tab_sim = ttk.Frame(notebook, padding=10)
+        tab_teoria = ttk.Frame(notebook, padding=14)
+        notebook.add(tab_sim, text="Simulador")
+        notebook.add(tab_teoria, text="Teoría económica del modelo")
 
-        self.method_var = tk.StringVar(value="avg")
-        r1 = ttk.Radiobutton(method_frame, text="Media mensual (últimos 25 años) → más fácil", variable=self.method_var, value="avg", command=self._toggle_base_inputs)
-        r1.grid(row=0, column=0, sticky="w", padx=4, pady=2)
-        r2 = ttk.Radiobutton(method_frame, text="Suma de las últimas 300 bases (opcional)", variable=self.method_var, value="sum", command=self._toggle_base_inputs)
-        r2.grid(row=1, column=0, sticky="w", padx=4, pady=2)
+        self._crear_tab_simulador(tab_sim)
+        self._crear_tab_teoria(tab_teoria)
 
-        ttk.Label(method_frame, text="Media mensual (€):").grid(row=0, column=1, padx=6, sticky="e")
-        self.avg_entry = ttk.Entry(method_frame, width=14)
-        self.avg_entry.grid(row=0, column=2, padx=6, sticky="w")
-        self.avg_entry.insert(0, "1500")
+    def _crear_tab_simulador(self, parent: ttk.Frame) -> None:
+        """Crea la pestaña de simulación con paneles de control y gráficos."""
+        top = ttk.Label(
+            parent,
+            text="Simulador de competencia oligopolística: McDonald's vs Burger King vs KFC",
+            font=("Segoe UI", 14, "bold"),
+        )
+        top.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
 
-        ttk.Label(method_frame, text="Suma 300 meses (€):").grid(row=1, column=1, padx=6, sticky="e")
-        self.sum_entry = ttk.Entry(method_frame, width=14)
-        self.sum_entry.grid(row=1, column=2, padx=6, sticky="w")
-        self.sum_entry.insert(0, "")
+        left_panel = ttk.Frame(parent)
+        left_panel.grid(row=1, column=0, sticky="nsw")
 
-        # Years cotizados, edad, tipo anticipada
-        datos_frame = ttk.LabelFrame(main, text="Datos personales y cotización", padding=8)
-        datos_frame.grid(row=3, column=0, columnspan=3, sticky="ew", pady=6)
+        right_panel = ttk.Frame(parent)
+        right_panel.grid(row=1, column=1, sticky="nsew", padx=(12, 0))
 
-        ttk.Label(datos_frame, text="Años cotizados (decimales ok):").grid(row=0, column=0, sticky="e", padx=6)
-        self.years_entry = ttk.Entry(datos_frame, width=10)
-        self.years_entry.grid(row=0, column=1, padx=6, sticky="w")
-        self.years_entry.insert(0, "30")
+        parent.columnconfigure(1, weight=1)
+        parent.rowconfigure(1, weight=1)
 
-        ttk.Label(datos_frame, text="Edad al jubilarse (años):").grid(row=1, column=0, sticky="e", padx=6)
-        self.age_entry = ttk.Entry(datos_frame, width=10)
-        self.age_entry.grid(row=1, column=1, padx=6, sticky="w")
-        self.age_entry.insert(0, "65")
+        # Paneles de empresas
+        for idx, nombre in enumerate(EMPRESAS):
+            marco = ttk.LabelFrame(left_panel, text=nombre, padding=8)
+            marco.grid(row=idx, column=0, sticky="ew", pady=4)
+            self.empresa_vars[nombre] = self._crear_controles_empresa(marco)
 
-        ttk.Label(datos_frame, text="Tipo de jubilación anticipada:").grid(row=2, column=0, sticky="e", padx=6)
-        self.anticipo_var = tk.StringVar(value="Ninguna")
-        anticipo_box = ttk.Combobox(datos_frame, textvariable=self.anticipo_var, values=["Ninguna", "Voluntaria", "Involuntaria"], state="readonly", width=12)
-        anticipo_box.grid(row=2, column=1, padx=6, sticky="w")
+        # Panel global de preferencias
+        pref_frame = ttk.LabelFrame(left_panel, text="Preferencias del consumidor", padding=8)
+        pref_frame.grid(row=3, column=0, sticky="ew", pady=(8, 4))
+        self.pref_vars = self._crear_controles_preferencias(pref_frame)
 
-        # Botón calcular
-        calc_btn = ttk.Button(main, text="Calcular pensión estimada", command=self.on_calcular)
-        calc_btn.grid(row=4, column=0, columnspan=3, pady=(8, 6))
+        # Botones de escenarios y simulación
+        btn_frame = ttk.LabelFrame(left_panel, text="Escenarios predefinidos", padding=8)
+        btn_frame.grid(row=4, column=0, sticky="ew", pady=(8, 4))
 
-        # Salida / resultado
-        result_frame = ttk.LabelFrame(main, text="Resultado (estimación)", padding=8)
-        result_frame.grid(row=5, column=0, columnspan=3, sticky="ew", pady=6)
+        ttk.Button(btn_frame, text="Guerra de precios", command=lambda: self._aplicar_escenario_y_simular("guerra_precios")).grid(row=0, column=0, sticky="ew", pady=2)
+        ttk.Button(btn_frame, text="Diferenciación", command=lambda: self._aplicar_escenario_y_simular("diferenciacion")).grid(row=1, column=0, sticky="ew", pady=2)
+        ttk.Button(btn_frame, text="Liderazgo McDonald's", command=lambda: self._aplicar_escenario_y_simular("liderazgo_mcd")).grid(row=2, column=0, sticky="ew", pady=2)
+        ttk.Button(btn_frame, text="Expansión agresiva", command=lambda: self._aplicar_escenario_y_simular("expansion_agresiva")).grid(row=3, column=0, sticky="ew", pady=2)
+        ttk.Button(btn_frame, text="Escenario base", command=lambda: self._aplicar_escenario_y_simular("base")).grid(row=4, column=0, sticky="ew", pady=2)
 
-        self.result_text = tk.Text(result_frame, width=68, height=10, wrap="word", padx=6, pady=6)
-        self.result_text.grid(row=0, column=0)
-        self.result_text.insert("1.0", "Pulsa 'Calcular pensión estimada' para ver el resultado y desglose aquí.")
-        self.result_text.config(state="disabled")
+        ttk.Button(left_panel, text="Simular mercado", command=self.simular_mercado).grid(
+            row=5, column=0, sticky="ew", pady=(10, 0)
+        )
 
-        # Nota / disclaimer
-        note = ttk.Label(main, text="Nota: esta herramienta es INFORMATIVA y simplificada. Para cálculo oficial use la web de la Seguridad Social.", foreground="gray", wraplength=520)
-        note.grid(row=6, column=0, columnspan=3, pady=(4, 0))
+        # Área de resultados numéricos y explicación automática
+        results_frame = ttk.LabelFrame(right_panel, text="Resultados del mercado", padding=8)
+        results_frame.pack(fill="x")
+        self.resultado_text = tk.Text(results_frame, height=13, wrap="word", font=("Consolas", 10))
+        self.resultado_text.pack(fill="x")
 
-        self._toggle_base_inputs()
+        interpret_frame = ttk.LabelFrame(right_panel, text="Interpretación automática", padding=8)
+        interpret_frame.pack(fill="x", pady=(8, 0))
+        self.interpret_text = tk.Text(interpret_frame, height=6, wrap="word", font=("Segoe UI", 10))
+        self.interpret_text.pack(fill="x")
 
-    def _toggle_base_inputs(self):
-        # Habilita/deshabilita campos según método
-        if self.method_var.get() == "avg":
-            self.avg_entry.config(state="normal")
-            self.sum_entry.config(state="disabled")
+        # Gráficos integrados con Canvas de Tkinter (sin dependencias externas)
+        graph_frame = ttk.LabelFrame(right_panel, text="Visualizaciones", padding=8)
+        graph_frame.pack(fill="both", expand=True, pady=(8, 0))
+        self.canvas = tk.Canvas(graph_frame, bg="#f8f9fb", height=360)
+        self.canvas.pack(fill="both", expand=True)
+
+    def _crear_tab_teoria(self, parent: ttk.Frame) -> None:
+        """Crea la sección educativa con explicación del modelo económico."""
+        contenido = (
+            "1) ¿Qué es un oligopolio?\n"
+            "Un oligopolio es una estructura de mercado con pocas empresas grandes."
+            " Cada empresa tiene poder de mercado, pero debe anticipar la reacción de las rivales.\n\n"
+            "2) Interdependencia estratégica\n"
+            "Las decisiones de precio, publicidad, calidad y expansión de una firma afectan"
+            " la demanda de las demás. Por eso no se decide en aislamiento.\n\n"
+            "3) Modelo logit de elección del consumidor\n"
+            "Para cada empresa i se construye un índice de atractivo:\n"
+            "Ai = α·Calidad_i + β·Publicidad_i + γ·Cobertura_i + δ·Rapidez_i − λ·Precio_i\n"
+            "La cuota se calcula con: cuota_i = exp(Ai) / Σexp(Aj).\n"
+            "Así, pequeñas ventajas competitivas pueden traducirse en cambios de cuota.\n\n"
+            "4) Simplificaciones del simulador\n"
+            "- Demanda total fija (1.000.000 consumidores).\n"
+            "- Costes representados con una función didáctica (variables + publicidad + cobertura + fijo).\n"
+            "- No incluye dinámicas temporales, restricciones de capacidad o regulación.\n\n"
+            "Este simulador sirve para visualizar intuiciones microeconómicas, no como predicción exacta."
+        )
+        ttk.Label(parent, text="Teoría económica del modelo", font=("Segoe UI", 14, "bold")).pack(anchor="w")
+        txt = tk.Text(parent, wrap="word", font=("Segoe UI", 11), height=27)
+        txt.pack(fill="both", expand=True, pady=(10, 0))
+        txt.insert("1.0", contenido)
+        txt.configure(state="disabled")
+
+    def _crear_controles_empresa(self, parent: ttk.LabelFrame) -> Dict[str, tk.DoubleVar]:
+        """Construye sliders para las variables estratégicas de una empresa."""
+        cfg = {
+            "precio": (5.0, 12.0, 8.0, "Precio medio menú (€)"),
+            "publicidad": (0.0, 100.0, 50.0, "Publicidad / marketing"),
+            "calidad": (1.0, 10.0, 7.0, "Calidad percibida"),
+            "cobertura": (1.0, 10.0, 6.0, "Cobertura locales"),
+            "rapidez": (1.0, 10.0, 6.5, "Rapidez servicio"),
+            "coste_variable_unitario": (2.0, 6.0, 3.8, "Coste variable unitario (€)"),
+        }
+
+        vars_out: Dict[str, tk.DoubleVar] = {}
+        for r, (clave, (vmin, vmax, inicial, etiqueta)) in enumerate(cfg.items()):
+            var = tk.DoubleVar(value=inicial)
+            vars_out[clave] = var
+            ttk.Label(parent, text=etiqueta).grid(row=r, column=0, sticky="w")
+            scale = ttk.Scale(parent, from_=vmin, to=vmax, orient="horizontal", variable=var)
+            scale.grid(row=r, column=1, sticky="ew", padx=6)
+            valor = ttk.Label(parent, width=6)
+            valor.grid(row=r, column=2, sticky="e")
+            var.trace_add("write", lambda *_args, v=var, lbl=valor: lbl.config(text=f"{v.get():.2f}"))
+            valor.config(text=f"{var.get():.2f}")
+
+        parent.columnconfigure(1, weight=1)
+        return vars_out
+
+    def _crear_controles_preferencias(self, parent: ttk.LabelFrame) -> Dict[str, tk.DoubleVar]:
+        """Construye sliders de pesos de preferencias del consumidor."""
+        etiquetas = {
+            "precio": "Importancia del precio (λ)",
+            "calidad": "Importancia de la calidad (α)",
+            "publicidad": "Importancia de publicidad (β)",
+            "cobertura": "Importancia de cobertura (γ)",
+            "rapidez": "Importancia de rapidez (δ)",
+        }
+        defaults = {"precio": 0.38, "calidad": 0.24, "publicidad": 0.12, "cobertura": 0.14, "rapidez": 0.12}
+
+        vars_out: Dict[str, tk.DoubleVar] = {}
+        for r, key in enumerate(["precio", "calidad", "publicidad", "cobertura", "rapidez"]):
+            var = tk.DoubleVar(value=defaults[key])
+            vars_out[key] = var
+            ttk.Label(parent, text=etiquetas[key]).grid(row=r, column=0, sticky="w")
+            scale = ttk.Scale(parent, from_=0.05, to=0.7, orient="horizontal", variable=var)
+            scale.grid(row=r, column=1, sticky="ew", padx=6)
+            valor = ttk.Label(parent, width=5)
+            valor.grid(row=r, column=2, sticky="e")
+            var.trace_add("write", lambda *_args, v=var, lbl=valor: lbl.config(text=f"{v.get():.2f}"))
+            valor.config(text=f"{var.get():.2f}")
+
+        parent.columnconfigure(1, weight=1)
+        return vars_out
+
+    # -----------------------
+    # Escenarios
+    # -----------------------
+    def _aplicar_escenario_y_simular(self, nombre: str) -> None:
+        self._cargar_escenario(nombre)
+        self.simular_mercado()
+
+    def _cargar_escenario(self, nombre: str) -> None:
+        """Carga valores de sliders para un escenario predefinido."""
+        escenarios: Dict[str, Dict[str, Dict[str, float]]] = {
+            "base": {
+                "McDonald's": {"precio": 8.8, "publicidad": 75, "calidad": 8, "cobertura": 9, "rapidez": 7.5, "coste_variable_unitario": 4.1},
+                "Burger King": {"precio": 8.3, "publicidad": 62, "calidad": 7.4, "cobertura": 7.8, "rapidez": 6.8, "coste_variable_unitario": 3.9},
+                "KFC": {"precio": 8.1, "publicidad": 50, "calidad": 7.1, "cobertura": 6.7, "rapidez": 6.2, "coste_variable_unitario": 3.8},
+            },
+            "guerra_precios": {
+                "McDonald's": {"precio": 6.2, "publicidad": 60, "calidad": 7.6, "cobertura": 9, "rapidez": 7.2, "coste_variable_unitario": 4.0},
+                "Burger King": {"precio": 6.0, "publicidad": 52, "calidad": 7.2, "cobertura": 7.5, "rapidez": 6.6, "coste_variable_unitario": 3.8},
+                "KFC": {"precio": 5.9, "publicidad": 45, "calidad": 6.8, "cobertura": 6.5, "rapidez": 6.0, "coste_variable_unitario": 3.7},
+            },
+            "diferenciacion": {
+                "McDonald's": {"precio": 10.5, "publicidad": 85, "calidad": 9.2, "cobertura": 9, "rapidez": 8.1, "coste_variable_unitario": 4.8},
+                "Burger King": {"precio": 9.8, "publicidad": 76, "calidad": 8.7, "cobertura": 8, "rapidez": 7.4, "coste_variable_unitario": 4.5},
+                "KFC": {"precio": 9.6, "publicidad": 72, "calidad": 8.8, "cobertura": 7.2, "rapidez": 6.8, "coste_variable_unitario": 4.4},
+            },
+            "liderazgo_mcd": {
+                "McDonald's": {"precio": 8.9, "publicidad": 95, "calidad": 9.4, "cobertura": 10, "rapidez": 8.5, "coste_variable_unitario": 4.3},
+                "Burger King": {"precio": 8.4, "publicidad": 55, "calidad": 7.2, "cobertura": 7.4, "rapidez": 6.6, "coste_variable_unitario": 3.9},
+                "KFC": {"precio": 8.2, "publicidad": 48, "calidad": 7.0, "cobertura": 6.5, "rapidez": 6.1, "coste_variable_unitario": 3.8},
+            },
+            "expansion_agresiva": {
+                "McDonald's": {"precio": 8.7, "publicidad": 78, "calidad": 8.0, "cobertura": 10, "rapidez": 7.4, "coste_variable_unitario": 4.1},
+                "Burger King": {"precio": 8.2, "publicidad": 65, "calidad": 7.4, "cobertura": 9.8, "rapidez": 6.9, "coste_variable_unitario": 3.9},
+                "KFC": {"precio": 8.0, "publicidad": 58, "calidad": 7.2, "cobertura": 9.4, "rapidez": 6.5, "coste_variable_unitario": 3.8},
+            },
+        }
+
+        for empresa, variables in escenarios[nombre].items():
+            for clave, valor in variables.items():
+                self.empresa_vars[empresa][clave].set(valor)
+
+    # -----------------------
+    # Simulación económica
+    # -----------------------
+    def _leer_estrategias(self) -> Dict[str, EstrategiaEmpresa]:
+        """Lee el estado actual de los sliders y lo convierte a dataclasses."""
+        estrategias = {}
+        for empresa in EMPRESAS:
+            v = self.empresa_vars[empresa]
+            estrategias[empresa] = EstrategiaEmpresa(
+                precio=v["precio"].get(),
+                publicidad=v["publicidad"].get(),
+                calidad=v["calidad"].get(),
+                cobertura=v["cobertura"].get(),
+                rapidez=v["rapidez"].get(),
+                coste_variable_unitario=v["coste_variable_unitario"].get(),
+            )
+        return estrategias
+
+    def _pesos_preferencias(self) -> Dict[str, float]:
+        """Obtiene los pesos de preferencias (α, β, γ, δ, λ) de consumidores."""
+        return {k: v.get() for k, v in self.pref_vars.items()}
+
+    def _calcular_resultados(self, estrategias: Dict[str, EstrategiaEmpresa], pesos: Dict[str, float]) -> Dict[str, ResultadoEmpresa]:
+        """Calcula atractivo, cuota logit, demanda, ingresos, costes y beneficio."""
+        atractivos: Dict[str, float] = {}
+
+        for emp, e in estrategias.items():
+            # Escalamos publicidad para mantener magnitudes similares a otras variables
+            publicidad_esc = e.publicidad / 10.0
+            a_i = (
+                pesos["calidad"] * e.calidad
+                + pesos["publicidad"] * publicidad_esc
+                + pesos["cobertura"] * e.cobertura
+                + pesos["rapidez"] * e.rapidez
+                - pesos["precio"] * e.precio
+            )
+            atractivos[emp] = a_i
+
+        # Softmax estable numéricamente para el logit sin NumPy
+        a_vals = [atractivos[e] for e in EMPRESAS]
+        a_max = max(a_vals)
+        exp_vals = [math.exp(a - a_max) for a in a_vals]
+        suma_exp = sum(exp_vals)
+        cuotas = [ev / suma_exp for ev in exp_vals]
+
+        resultados: Dict[str, ResultadoEmpresa] = {}
+        for i, emp in enumerate(EMPRESAS):
+            e = estrategias[emp]
+            cuota = float(cuotas[i])
+            demanda = TOTAL_DEMANDA * cuota
+            ingresos = e.precio * demanda
+            coste_variable = e.coste_variable_unitario * demanda
+            coste_publicidad = COSTE_PUBLICIDAD_FACTOR * (e.publicidad / 10.0) ** 1.15
+            coste_cobertura = COSTE_COBERTURA_FACTOR * e.cobertura
+            costes_totales = coste_variable + coste_publicidad + coste_cobertura + COSTE_FIJO_BASE[emp]
+            beneficio = ingresos - costes_totales
+            margen_unitario = e.precio - e.coste_variable_unitario
+
+            resultados[emp] = ResultadoEmpresa(
+                atractivo=atractivos[emp],
+                cuota=cuota,
+                demanda=demanda,
+                ingresos=ingresos,
+                costes_totales=costes_totales,
+                beneficio=beneficio,
+                margen_unitario=margen_unitario,
+            )
+
+        return resultados
+
+    def simular_mercado(self) -> None:
+        """Ejecuta una simulación completa y actualiza texto y gráficos."""
+        estrategias = self._leer_estrategias()
+        pesos = self._pesos_preferencias()
+        resultados = self._calcular_resultados(estrategias, pesos)
+
+        self._actualizar_panel_resultados(resultados)
+        self._actualizar_interpretacion(resultados, estrategias)
+        self._actualizar_graficos(resultados, estrategias)
+
+    # -----------------------
+    # Renderizado de resultados
+    # -----------------------
+    def _actualizar_panel_resultados(self, resultados: Dict[str, ResultadoEmpresa]) -> None:
+        """Muestra tabla de resultados de cada empresa en formato texto."""
+        self.resultado_text.configure(state="normal")
+        self.resultado_text.delete("1.0", tk.END)
+
+        header = (
+            f"{'Empresa':<14}{'Cuota':>9}{'Demanda':>13}{'Ingresos (€)':>16}"
+            f"{'Costes tot. (€)':>16}{'Beneficio (€)':>16}{'Margen u.':>11}\n"
+        )
+        self.resultado_text.insert(tk.END, header)
+        self.resultado_text.insert(tk.END, "-" * 97 + "\n")
+
+        for emp in EMPRESAS:
+            r = resultados[emp]
+            linea = (
+                f"{emp:<14}{r.cuota*100:>8.2f}%{r.demanda:>13,.0f}{r.ingresos:>16,.0f}"
+                f"{r.costes_totales:>16,.0f}{r.beneficio:>16,.0f}{r.margen_unitario:>11.2f}\n"
+            )
+            self.resultado_text.insert(tk.END, linea)
+
+        self.resultado_text.insert(tk.END, "\nDemanda total del mercado: 1,000,000 consumidores.\n")
+        self.resultado_text.insert(tk.END, "Modelo de cuota: logit multinomial con interdependencia estratégica.\n")
+        self.resultado_text.configure(state="disabled")
+
+    def _actualizar_interpretacion(
+        self,
+        resultados: Dict[str, ResultadoEmpresa],
+        estrategias: Dict[str, EstrategiaEmpresa],
+    ) -> None:
+        """Genera una interpretación automática educativa de la simulación."""
+        cuotas = {e: resultados[e].cuota for e in EMPRESAS}
+        beneficios = {e: resultados[e].beneficio for e in EMPRESAS}
+
+        lider_cuota = max(cuotas, key=cuotas.get)
+        lider_beneficio = max(beneficios, key=beneficios.get)
+        peor_beneficio = min(beneficios, key=beneficios.get)
+
+        hhi = sum((q * 100) ** 2 for q in cuotas.values())
+        if hhi < 1500:
+            concentracion = "baja"
+        elif hhi < 2500:
+            concentracion = "moderada"
         else:
-            self.avg_entry.config(state="disabled")
-            self.sum_entry.config(state="normal")
+            concentracion = "alta"
 
-    def on_calcular(self):
-        # Leer entradas con validación simple
-        try:
-            years = float(self.years_entry.get())
-            age = float(self.age_entry.get())
-        except Exception:
-            messagebox.showerror("Error", "Introduce números válidos en años cotizados y edad.")
-            return
+        alertas = []
+        for empresa in EMPRESAS:
+            margen = resultados[empresa].margen_unitario
+            if margen < 2.0 and resultados[empresa].beneficio < 0:
+                alertas.append(f"{empresa} presenta margen unitario bajo y pérdidas; su estrategia de precios puede ser agresiva en exceso.")
 
-        sum_bases = None
-        avg_base = None
-        if self.method_var.get() == "avg":
-            try:
-                avg_base = float(self.avg_entry.get())
-            except Exception:
-                messagebox.showerror("Error", "Introduce un número válido para la media mensual.")
-                return
+        texto = (
+            f"• {lider_cuota} lidera la cuota de mercado con {cuotas[lider_cuota]*100:.2f}% y muestra ventaja competitiva en el índice de atractivo.\n"
+            f"• La empresa con mayor beneficio es {lider_beneficio} ({beneficios[lider_beneficio]:,.0f} €).\n"
+            f"• El índice HHI estimado es {hhi:.0f}, lo que sugiere concentración {concentracion} del mercado.\n"
+            f"• {peor_beneficio} obtiene el peor resultado de beneficio; revisar su combinación precio-calidad-publicidad.\n"
+        )
+
+        if alertas:
+            texto += "• Alertas estratégicas: " + " ".join(alertas)
         else:
-            try:
-                s = self.sum_entry.get().strip()
-                if s == "":
-                    messagebox.showerror("Error", "Introduce la suma de las 300 bases o selecciona la media.")
-                    return
-                sum_bases = float(s)
-            except Exception:
-                messagebox.showerror("Error", "Introduce un número válido para la suma de las 300 bases.")
-                return
+            texto += "• No se detectan señales extremas de guerra de precios con pérdidas generalizadas."
 
-        tipo = self.anticipo_var.get()
+        self.interpret_text.configure(state="normal")
+        self.interpret_text.delete("1.0", tk.END)
+        self.interpret_text.insert(tk.END, texto)
+        self.interpret_text.configure(state="disabled")
 
-        # Llamada a la lógica de cálculo
-        res = calcular_pension(sum_bases=sum_bases, avg_base=avg_base,
-                               years_cotizados=years, edad_al_jubilarse=age, tipo_anticipada=tipo)
+        # Referencia para static analyzers: usamos estrategias para mantener trazabilidad
+        _ = estrategias
 
-        # Mostrar resultado
-        self.result_text.config(state="normal")
-        self.result_text.delete("1.0", tk.END)
+    def _actualizar_graficos(
+        self,
+        resultados: Dict[str, ResultadoEmpresa],
+        estrategias: Dict[str, EstrategiaEmpresa],
+    ) -> None:
+        """Actualiza los tres gráficos solicitados usando dibujo vectorial en Canvas."""
+        self.canvas.delete("all")
+        self.canvas.update_idletasks()
 
-        if "error" in res:
-            self.result_text.insert(tk.END, "ERROR: " + res["error"])
-            self.result_text.config(state="disabled")
-            return
+        w = max(self.canvas.winfo_width(), 960)
+        h = max(self.canvas.winfo_height(), 360)
+        seccion = w / 3
+        colores = ["#d32f2f", "#ff9800", "#1976d2"]
 
-        # Formateo legible
-        self.result_text.insert(tk.END, f"Base reguladora estimada: {res['base_reg']:.2f} €/mes\n")
-        self.result_text.insert(tk.END, f"Porcentaje por años cotizados: {res['pct']*100:.2f} %\n")
-        self.result_text.insert(tk.END, f"Pensión bruta (sin penalizaciones): {res['pension_bruta']:.2f} €/mes\n\n")
+        # 1) Cuotas de mercado
+        x0 = 10
+        self.canvas.create_text(x0 + seccion / 2, 20, text="Cuotas de mercado (%)", font=("Segoe UI", 10, "bold"))
+        cuotas = [resultados[e].cuota * 100 for e in EMPRESAS]
+        y_base = h - 45
+        max_cuota = max(50.0, max(cuotas))
+        for i, emp in enumerate(EMPRESAS):
+            bar_w = 50
+            x_left = x0 + 35 + i * 90
+            y_top = y_base - (cuotas[i] / max_cuota) * 220
+            self.canvas.create_rectangle(x_left, y_top, x_left + bar_w, y_base, fill=colores[i], outline="")
+            self.canvas.create_text(x_left + bar_w / 2, y_top - 10, text=f"{cuotas[i]:.1f}%", font=("Segoe UI", 8))
+            self.canvas.create_text(x_left + bar_w / 2, y_base + 15, text=emp, font=("Segoe UI", 8), angle=15)
 
-        if res["months_early"] > 0:
-            self.result_text.insert(tk.END, f"Jubilación anticipada detectada: {res['months_early']} mes(es) antes de la edad legal ({res['leg_age']:.2f} años).\n")
-            self.result_text.insert(tk.END, f"Tipo de anticipo: {tipo}\n")
-            self.result_text.insert(tk.END, f"Reducción aplicada: {res['reduction']*100:.2f} % sobre la pensión bruta\n")
-            self.result_text.insert(tk.END, f"Pensión final estimada: {res['pension_final']:.2f} €/mes\n")
-        else:
-            self.result_text.insert(tk.END, "No hay jubilación anticipada detectada.\n")
-            self.result_text.insert(tk.END, f"Pensión final estimada: {res['pension_final']:.2f} €/mes\n")
+        # 2) Beneficios
+        x1 = seccion + 10
+        self.canvas.create_text(x1 + seccion / 2, 20, text="Beneficios (millones €)", font=("Segoe UI", 10, "bold"))
+        beneficios_m = [resultados[e].beneficio / 1_000_000 for e in EMPRESAS]
+        max_abs = max(1.0, max(abs(v) for v in beneficios_m))
+        eje = y_base - 110
+        self.canvas.create_line(x1 + 25, eje, x1 + seccion - 25, eje, fill="#444", width=1)
+        for i, emp in enumerate(EMPRESAS):
+            bar_w = 50
+            x_left = x1 + 35 + i * 90
+            altura = (beneficios_m[i] / max_abs) * 95
+            y_top = eje - altura
+            self.canvas.create_rectangle(x_left, min(y_top, eje), x_left + bar_w, max(y_top, eje), fill=colores[i], outline="")
+            self.canvas.create_text(x_left + bar_w / 2, y_top - 10 if y_top < eje else y_top + 12, text=f"{beneficios_m[i]:.2f}", font=("Segoe UI", 8))
+            self.canvas.create_text(x_left + bar_w / 2, y_base + 15, text=emp, font=("Segoe UI", 8), angle=15)
 
-        # Añadir disclaimer corto y recomendaciones
-        self.result_text.insert(tk.END, "\n-- Comentarios --\n")
-        self.result_text.insert(tk.END, "1) Esta es una estimación didáctica. La corrección por inflación (actualización de bases) no está implementada.\n")
-        self.result_text.insert(tk.END, "2) Para casos reales consulta la calculadora oficial de la Seguridad Social o a un técnico laboral.\n")
+        # 3) Posicionamiento precio vs calidad
+        x2 = 2 * seccion + 10
+        self.canvas.create_text(x2 + seccion / 2, 20, text="Precio vs calidad", font=("Segoe UI", 10, "bold"))
+        chart_l, chart_r = x2 + 30, x2 + seccion - 20
+        chart_t, chart_b = 45, y_base
+        self.canvas.create_rectangle(chart_l, chart_t, chart_r, chart_b, outline="#777")
+        self.canvas.create_text((chart_l + chart_r) / 2, chart_b + 18, text="Precio (€)", font=("Segoe UI", 8))
+        self.canvas.create_text(chart_l - 18, (chart_t + chart_b) / 2, text="Calidad", font=("Segoe UI", 8), angle=90)
 
-        self.result_text.config(state="disabled")
+        for i, emp in enumerate(EMPRESAS):
+            precio = estrategias[emp].precio
+            calidad = estrategias[emp].calidad
+            x = chart_l + ((precio - 5) / 7) * (chart_r - chart_l)
+            y = chart_b - ((calidad - 1) / 9) * (chart_b - chart_t)
+            r = 6 + resultados[emp].cuota * 18
+            self.canvas.create_oval(x - r, y - r, x + r, y + r, fill=colores[i], outline="")
+            self.canvas.create_text(x + 6, y - 10, text=emp, anchor="w", font=("Segoe UI", 8))
 
 
-# -----------------------
-# Ejecutar la app
-# -----------------------
-if __name__ == "__main__":
+def main() -> None:
+    """Punto de entrada principal del programa."""
     root = tk.Tk()
-    app = PensionApp(root)
+    app = SimuladorOligopolioApp(root)
     root.mainloop()
+
+    # Referencia explícita para evitar advertencias de variable no usada
+    _ = app
+
+
+if __name__ == "__main__":
+    main()
